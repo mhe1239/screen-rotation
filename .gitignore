@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+.codex/
+
+# Local verification screenshots
+/dark-switches.png
+/device-screen.png
+/device-screen-enabled.png
+/splash-dark.png
+/splash-light.png
+/theme-dark.png
+/theme-initial.png
+/theme-system-dark.png
