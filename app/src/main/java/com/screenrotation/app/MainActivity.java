@@ -34,6 +34,12 @@ public class MainActivity extends Activity {
     private static final String FORCE_R_PORTRAIT_KEY = "force_r_portrait_enabled";
     private static final String PREVIOUS_USER_ROTATION_KEY = "previous_user_rotation";
     private static final int R_PORTRAIT_ROTATION = 2;
+    private static final int WRITE_ACTION_NONE = 0;
+    private static final int WRITE_ACTION_AUTO_ENABLE = 1;
+    private static final int WRITE_ACTION_AUTO_DISABLE = 2;
+    private static final int WRITE_ACTION_R_PORTRAIT_ENABLE = 3;
+    private static final int WRITE_ACTION_R_PORTRAIT_DISABLE = 4;
+    private static final int WRITE_ACTION_FORCE_R_PORTRAIT_ENABLE = 5;
 
     private Switch autoRotationSwitch;
     private Switch rPortraitSwitch;
@@ -46,6 +52,7 @@ public class MainActivity extends Activity {
     private Button overlayPermissionButton;
     private boolean waitingForWriteAccess;
     private boolean waitingForOverlayAccess;
+    private int pendingWriteAction;
     private boolean updatingSwitch;
     private boolean updatingRPortraitSwitch;
     private boolean updatingForceRPortraitSwitch;
@@ -64,6 +71,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         waitingForWriteAccess = savedInstanceState != null && savedInstanceState.getBoolean("waiting_for_write_access");
         waitingForOverlayAccess = savedInstanceState != null && savedInstanceState.getBoolean("waiting_for_overlay_access");
+        pendingWriteAction = savedInstanceState != null
+                ? savedInstanceState.getInt("pending_write_action", WRITE_ACTION_NONE)
+                : WRITE_ACTION_NONE;
         buildScreen();
     }
 
@@ -72,7 +82,9 @@ public class MainActivity extends Activity {
         super.onResume();
         if (waitingForWriteAccess && Settings.System.canWrite(this)) {
             waitingForWriteAccess = false;
-            setAutoRotation(true);
+            int action = pendingWriteAction;
+            pendingWriteAction = WRITE_ACTION_NONE;
+            runWriteAction(action);
         }
         if (waitingForOverlayAccess && Settings.canDrawOverlays(this)) {
             waitingForOverlayAccess = false;
@@ -87,6 +99,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
         outState.putBoolean("waiting_for_write_access", waitingForWriteAccess);
         outState.putBoolean("waiting_for_overlay_access", waitingForOverlayAccess);
+        outState.putInt("pending_write_action", pendingWriteAction);
     }
 
     private void buildScreen() {
@@ -165,7 +178,7 @@ public class MainActivity extends Activity {
             if (Settings.System.canWrite(this)) {
                 setAutoRotation(checked);
             } else {
-                requestWriteAccess();
+                requestWriteAccess(checked ? WRITE_ACTION_AUTO_ENABLE : WRITE_ACTION_AUTO_DISABLE);
             }
         });
         page.addView(rotationCard, linear(-1, -2, 0, 0, 0, 16));
@@ -198,7 +211,7 @@ public class MainActivity extends Activity {
             if (Settings.System.canWrite(this)) {
                 setRPortraitEnabled(checked);
             } else {
-                requestWriteAccess();
+                requestWriteAccess(checked ? WRITE_ACTION_R_PORTRAIT_ENABLE : WRITE_ACTION_R_PORTRAIT_DISABLE);
             }
         });
         page.addView(rPortraitCard, linear(-1, -2, 0, 0, 0, 24));
@@ -237,7 +250,7 @@ public class MainActivity extends Activity {
         permissionCard.addView(permissionText, linear(-1, -2, 0, 0, 0, 16));
         permissionButton = button("권한 허용");
         permissionButton.setContentDescription("시스템 설정 변경 권한 허용");
-        permissionButton.setOnClickListener(view -> requestWriteAccess());
+        permissionButton.setOnClickListener(view -> requestWriteAccess(WRITE_ACTION_NONE));
         permissionCard.addView(permissionButton, linear(-1, dp(52), 0, 0, 0, 0));
         page.addView(permissionCard, linear(-1, -2, 0, 0, 0, 24));
 
@@ -272,8 +285,9 @@ public class MainActivity extends Activity {
         page.addView(displaySettings, linear(-1, dp(52), 0, 0, 0, 0));
     }
 
-    private void requestWriteAccess() {
+    private void requestWriteAccess(int action) {
         waitingForWriteAccess = true;
+        pendingWriteAction = action;
         Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:" + getPackageName()));
         startActivity(intent);
@@ -303,7 +317,8 @@ public class MainActivity extends Activity {
             if (!preferences.getBoolean(R_PORTRAIT_KEY, false)) {
                 preferences.edit().putInt(PREVIOUS_USER_ROTATION_KEY, previousRotation).apply();
             }
-            if (!Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION, R_PORTRAIT_ROTATION)) {
+            if (!Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION, R_PORTRAIT_ROTATION)
+                    || !Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0)) {
                 Toast.makeText(this, "R세로 기본 방향을 변경하지 못했습니다.", Toast.LENGTH_LONG).show();
                 refreshState();
                 return;
@@ -326,14 +341,19 @@ public class MainActivity extends Activity {
             refreshState();
             return;
         }
-        if (enabled && rPortraitEnabled() && !Settings.System.canWrite(this)) {
-            Toast.makeText(this, "기본 R세로를 끄려면 시스템 설정 권한이 필요합니다.", Toast.LENGTH_LONG).show();
-            requestWriteAccess();
+        if (enabled && !Settings.System.canWrite(this)) {
+            Toast.makeText(this, "강제 R세로에는 시스템 설정 권한이 필요합니다.", Toast.LENGTH_LONG).show();
+            requestWriteAccess(WRITE_ACTION_FORCE_R_PORTRAIT_ENABLE);
             refreshState();
             return;
         }
         if (enabled && rPortraitEnabled()) {
             setRPortraitEnabled(false);
+        }
+        if (enabled && !Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0)) {
+            Toast.makeText(this, "자동 회전 설정을 변경하지 못했습니다.", Toast.LENGTH_LONG).show();
+            refreshState();
+            return;
         }
         getSharedPreferences(ROTATION_PREFERENCES, MODE_PRIVATE).edit()
                 .putBoolean(FORCE_R_PORTRAIT_KEY, enabled).apply();
@@ -348,6 +368,28 @@ public class MainActivity extends Activity {
             startService(intent);
         } else {
             stopService(intent);
+        }
+    }
+
+    private void runWriteAction(int action) {
+        switch (action) {
+            case WRITE_ACTION_AUTO_ENABLE:
+                setAutoRotation(true);
+                break;
+            case WRITE_ACTION_AUTO_DISABLE:
+                setAutoRotation(false);
+                break;
+            case WRITE_ACTION_R_PORTRAIT_ENABLE:
+                setRPortraitEnabled(true);
+                break;
+            case WRITE_ACTION_R_PORTRAIT_DISABLE:
+                setRPortraitEnabled(false);
+                break;
+            case WRITE_ACTION_FORCE_R_PORTRAIT_ENABLE:
+                setForceRPortraitEnabled(true);
+                break;
+            default:
+                refreshState();
         }
     }
 
@@ -370,11 +412,11 @@ public class MainActivity extends Activity {
         updatingForceRPortraitSwitch = false;
         statusText.setText(enabled ? "현재 상태: 자동 회전 켜짐 · 세로 180° 포함" : "현재 상태: 자동 회전 꺼짐");
         rPortraitStatus.setText(rPortraitEnabled
-                ? "자동 회전을 끄면 R세로(세로의 반대, 180°)만 사용합니다."
-                : "켜면 자동 회전이 꺼졌을 때 R세로(세로의 반대, 180°)만 사용합니다.");
+                ? "자동 회전을 끄고 R세로(세로의 반대, 180°)로 고정합니다."
+                : "켜면 현재 각도와 관계없이 자동 회전을 끄고 R세로로 고정합니다.");
         forceRPortraitStatus.setText(forceRPortraitEnabled
-                ? "다른 앱이 회전을 고정해도 R세로를 우선 적용합니다. 일부 앱은 키보드 입력 중 레이아웃이 어긋날 수 있습니다."
-                : "켜면 기본 R세로를 끄고, 다른 앱의 회전 고정에도 R세로를 적용합니다.");
+                ? "자동 회전을 끄고, 다른 앱이 회전을 고정해도 R세로를 우선 적용합니다. 일부 앱은 키보드 입력 중 레이아웃이 어긋날 수 있습니다."
+                : "켜면 자동 회전을 끄고 기본 R세로를 끈 뒤, 다른 앱의 회전 고정에도 R세로를 적용합니다.");
         permissionText.setText(canWrite
                 ? "권한이 허용되었습니다. 위의 스위치에서 자동 회전을 켜거나 끌 수 있습니다."
                 : "자동 회전 설정을 바꾸려면 Android의 시스템 설정 변경 권한이 필요합니다.");
