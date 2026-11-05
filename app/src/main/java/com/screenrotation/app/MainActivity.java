@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
             waitingForOverlayAccess = false;
             setForceRPortraitEnabled(true);
         }
+        syncRPortraitSetting();
         syncForceRotationService();
         refreshState();
     }
@@ -368,6 +369,13 @@ public class MainActivity extends Activity {
             startService(intent);
         } else {
             stopService(intent);
+        }
+    }
+
+    private void syncRPortraitSetting() {
+        if (rPortraitEnabled() && Settings.System.canWrite(this)
+                && (isAutoRotationEnabled() || currentUserRotation() != R_PORTRAIT_ROTATION)) {
+            setRPortraitEnabled(true);
         }
     }
 
