@@ -15,8 +15,14 @@ public class ForceRotationService extends Service {
     public static final String ACTION_ENABLE = "com.screenrotation.app.ENABLE_FORCE_R_PORTRAIT";
     public static final String ACTION_DISABLE = "com.screenrotation.app.DISABLE_FORCE_R_PORTRAIT";
 
+    private static boolean running;
+
     private WindowManager windowManager;
     private View overlay;
+
+    static boolean isRunning() {
+        return running;
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -61,6 +67,7 @@ public class ForceRotationService extends Service {
         params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
         try {
             windowManager.addView(overlay, params);
+            running = true;
         } catch (RuntimeException exception) {
             overlay = null;
             stopSelf();
@@ -75,5 +82,6 @@ public class ForceRotationService extends Service {
             // The system may already have detached the overlay while stopping the service.
         }
         overlay = null;
+        running = false;
     }
 }

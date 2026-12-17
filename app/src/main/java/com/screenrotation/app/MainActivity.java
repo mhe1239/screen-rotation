@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -33,6 +34,11 @@ public class MainActivity extends Activity {
     private static final String R_PORTRAIT_KEY = "r_portrait_enabled";
     private static final String FORCE_R_PORTRAIT_KEY = "force_r_portrait_enabled";
     private static final String PREVIOUS_USER_ROTATION_KEY = "previous_user_rotation";
+    private static final String PREVIOUS_AUTO_ROTATION_KEY = "previous_auto_rotation";
+    private static final String LAUNCH_ACTION_KEY = "launch_action";
+    private static final String LAUNCH_FORCE_R_PORTRAIT = "force_r_portrait";
+    private static final String LAUNCH_R_PORTRAIT = "r_portrait";
+    private static final String LAUNCH_NONE = "none";
     private static final int R_PORTRAIT_ROTATION = 2;
     private static final int WRITE_ACTION_NONE = 0;
     private static final int WRITE_ACTION_AUTO_ENABLE = 1;
@@ -53,6 +59,9 @@ public class MainActivity extends Activity {
     private boolean waitingForWriteAccess;
     private boolean waitingForOverlayAccess;
     private int pendingWriteAction;
+    private boolean entryHandled;
+    private boolean openingSettings;
+    private boolean stopped;
     private boolean updatingSwitch;
     private boolean updatingRPortraitSwitch;
     private boolean updatingForceRPortraitSwitch;
@@ -74,25 +83,52 @@ public class MainActivity extends Activity {
         pendingWriteAction = savedInstanceState != null
                 ? savedInstanceState.getInt("pending_write_action", WRITE_ACTION_NONE)
                 : WRITE_ACTION_NONE;
+        entryHandled = savedInstanceState != null && savedInstanceState.getBoolean("entry_handled");
         buildScreen();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A second icon tap while already on screen is not a new entry.
+        if (stopped) entryHandled = false;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        stopped = false;
+        openingSettings = false;
         if (waitingForWriteAccess && Settings.System.canWrite(this)) {
             waitingForWriteAccess = false;
             int action = pendingWriteAction;
             pendingWriteAction = WRITE_ACTION_NONE;
+            entryHandled = true;
             runWriteAction(action);
         }
         if (waitingForOverlayAccess && Settings.canDrawOverlays(this)) {
             waitingForOverlayAccess = false;
+            entryHandled = true;
             setForceRPortraitEnabled(true);
+        }
+        if (!entryHandled) {
+            entryHandled = true;
+            handleAppEntry();
         }
         syncRPortraitSetting();
         syncForceRotationService();
         refreshState();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        stopped = true;
+        // Recreation, our own settings screens and screen-off do not count as leaving the app.
+        if (!openingSettings && !isChangingConfigurations()
+                && getSystemService(PowerManager.class).isInteractive()) {
+            entryHandled = false;
+        }
     }
 
     @Override
@@ -101,6 +137,7 @@ public class MainActivity extends Activity {
         outState.putBoolean("waiting_for_write_access", waitingForWriteAccess);
         outState.putBoolean("waiting_for_overlay_access", waitingForOverlayAccess);
         outState.putInt("pending_write_action", pendingWriteAction);
+        outState.putBoolean("entry_handled", entryHandled);
     }
 
     private void buildScreen() {
@@ -162,6 +199,31 @@ public class MainActivity extends Activity {
         });
         themeCard.addView(themeGroup, linear(-1, -2, 0, 0, 0, 0));
         page.addView(themeCard, linear(-1, -2, 0, 0, 0, 24));
+
+        LinearLayout launchCard = card();
+        launchCard.setOrientation(LinearLayout.VERTICAL);
+        launchCard.setPadding(dp(20), dp(16), dp(20), dp(8));
+        launchCard.addView(text("앱 실행 시 기본 동작", 18, primaryTextColor, Typeface.BOLD), linear(-1, -2, 0, 0, 0, 4));
+        TextView launchHint = text("회전 고정이 꺼져 있을 때 앱을 열면 실행합니다. 이미 켜져 있으면 앱을 열 때 꺼집니다.", 15, secondaryTextColor, Typeface.NORMAL);
+        launchHint.setLineSpacing(dp(3), 1f);
+        launchCard.addView(launchHint, linear(-1, -2, 0, 0, 0, 4));
+        RadioButton launchForce = launchOption("강제 R세로", LAUNCH_FORCE_R_PORTRAIT);
+        RadioButton launchRPortrait = launchOption("R세로 고정", LAUNCH_R_PORTRAIT);
+        RadioButton launchNone = launchOption("자동 실행 안 함", LAUNCH_NONE);
+        RadioGroup launchGroup = new RadioGroup(this);
+        launchGroup.addView(launchForce, linear(-1, -2, 0, 0, 0, 0));
+        launchGroup.addView(launchRPortrait, linear(-1, -2, 0, 0, 0, 0));
+        launchGroup.addView(launchNone, linear(-1, -2, 0, 0, 0, 0));
+        String selectedLaunchAction = launchAction();
+        launchGroup.check(LAUNCH_R_PORTRAIT.equals(selectedLaunchAction) ? launchRPortrait.getId()
+                : LAUNCH_NONE.equals(selectedLaunchAction) ? launchNone.getId() : launchForce.getId());
+        launchGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            RadioButton selected = group.findViewById(checkedId);
+            getSharedPreferences(ROTATION_PREFERENCES, MODE_PRIVATE).edit()
+                    .putString(LAUNCH_ACTION_KEY, (String) selected.getTag()).apply();
+        });
+        launchCard.addView(launchGroup, linear(-1, -2, 0, 0, 0, 0));
+        page.addView(launchCard, linear(-1, -2, 0, 0, 0, 24));
 
         LinearLayout rotationCard = card();
         TextView label = text("자동 회전", 19, primaryTextColor, Typeface.BOLD);
@@ -282,8 +344,43 @@ public class MainActivity extends Activity {
 
         Button displaySettings = button("기기 화면 설정 열기");
         displaySettings.setContentDescription("기기의 화면 설정 열기");
-        displaySettings.setOnClickListener(view -> startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
+        displaySettings.setOnClickListener(view -> openSettings(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
         page.addView(displaySettings, linear(-1, dp(52), 0, 0, 0, 0));
+    }
+
+    private void handleAppEntry() {
+        boolean wasActive = isRotationActive();
+        if (wasActive && rPortraitEnabled() && !Settings.System.canWrite(this)) {
+            requestWriteAccess(WRITE_ACTION_R_PORTRAIT_DISABLE);
+            return;
+        }
+        // Also clears a saved mode that is no longer in effect, such as after the service was killed.
+        if (forceRPortraitEnabled()) setForceRPortraitEnabled(false);
+        if (rPortraitEnabled()) setRPortraitEnabled(false);
+        if (wasActive) return;
+
+        String action = launchAction();
+        if (LAUNCH_FORCE_R_PORTRAIT.equals(action)) {
+            setForceRPortraitEnabled(true);
+        } else if (LAUNCH_R_PORTRAIT.equals(action)) {
+            if (Settings.System.canWrite(this)) {
+                setRPortraitEnabled(true);
+            } else {
+                requestWriteAccess(WRITE_ACTION_R_PORTRAIT_ENABLE);
+            }
+        }
+    }
+
+    private boolean isRotationActive() {
+        boolean forceActive = ForceRotationService.isRunning() && Settings.canDrawOverlays(this);
+        // USER_ROTATION is not checked: some launchers reset it to 0 when the user goes home.
+        boolean rPortraitActive = rPortraitEnabled() && !isAutoRotationEnabled();
+        return forceActive || rPortraitActive;
+    }
+
+    private void openSettings(Intent intent) {
+        openingSettings = true;
+        startActivity(intent);
     }
 
     private void requestWriteAccess(int action) {
@@ -291,14 +388,14 @@ public class MainActivity extends Activity {
         pendingWriteAction = action;
         Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:" + getPackageName()));
-        startActivity(intent);
+        openSettings(intent);
     }
 
     private void requestOverlayAccess() {
         waitingForOverlayAccess = true;
         Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + getPackageName()));
-        startActivity(intent);
+        openSettings(intent);
     }
 
     private void setAutoRotation(boolean enabled) {
@@ -316,7 +413,8 @@ public class MainActivity extends Activity {
             }
             int previousRotation = currentUserRotation();
             if (!preferences.getBoolean(R_PORTRAIT_KEY, false)) {
-                preferences.edit().putInt(PREVIOUS_USER_ROTATION_KEY, previousRotation).apply();
+                preferences.edit().putInt(PREVIOUS_USER_ROTATION_KEY, previousRotation)
+                        .putBoolean(PREVIOUS_AUTO_ROTATION_KEY, isAutoRotationEnabled()).apply();
             }
             if (!Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION, R_PORTRAIT_ROTATION)
                     || !Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0)) {
@@ -326,10 +424,12 @@ public class MainActivity extends Activity {
             }
             preferences.edit().putBoolean(R_PORTRAIT_KEY, true).apply();
         } else {
-            if (preferences.getBoolean(R_PORTRAIT_KEY, false)
-                    && currentUserRotation() == R_PORTRAIT_ROTATION) {
-                Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION,
-                        preferences.getInt(PREVIOUS_USER_ROTATION_KEY, 0));
+            if (preferences.getBoolean(R_PORTRAIT_KEY, false) && Settings.System.canWrite(this)) {
+                if (currentUserRotation() == R_PORTRAIT_ROTATION) {
+                    Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION,
+                            preferences.getInt(PREVIOUS_USER_ROTATION_KEY, 0));
+                }
+                restoreAutoRotation();
             }
             preferences.edit().remove(R_PORTRAIT_KEY).remove(PREVIOUS_USER_ROTATION_KEY).apply();
         }
@@ -351,6 +451,13 @@ public class MainActivity extends Activity {
         if (enabled && rPortraitEnabled()) {
             setRPortraitEnabled(false);
         }
+        if (enabled && !forceRPortraitEnabled()) {
+            getSharedPreferences(ROTATION_PREFERENCES, MODE_PRIVATE).edit()
+                    .putBoolean(PREVIOUS_AUTO_ROTATION_KEY, isAutoRotationEnabled()).apply();
+        }
+        if (!enabled && forceRPortraitEnabled() && Settings.System.canWrite(this)) {
+            restoreAutoRotation();
+        }
         if (enabled && !Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0)) {
             Toast.makeText(this, "자동 회전 설정을 변경하지 못했습니다.", Toast.LENGTH_LONG).show();
             refreshState();
@@ -360,6 +467,13 @@ public class MainActivity extends Activity {
                 .putBoolean(FORCE_R_PORTRAIT_KEY, enabled).apply();
         syncForceRotationService();
         refreshState();
+    }
+
+    private void restoreAutoRotation() {
+        if (getSharedPreferences(ROTATION_PREFERENCES, MODE_PRIVATE)
+                .getBoolean(PREVIOUS_AUTO_ROTATION_KEY, false)) {
+            Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1);
+        }
     }
 
     private void syncForceRotationService() {
@@ -446,6 +560,11 @@ public class MainActivity extends Activity {
                 .getBoolean(FORCE_R_PORTRAIT_KEY, false);
     }
 
+    private String launchAction() {
+        return getSharedPreferences(ROTATION_PREFERENCES, MODE_PRIVATE)
+                .getString(LAUNCH_ACTION_KEY, LAUNCH_FORCE_R_PORTRAIT);
+    }
+
     private int currentUserRotation() {
         return Settings.System.getInt(getContentResolver(), Settings.System.USER_ROTATION, 0);
     }
@@ -474,12 +593,20 @@ public class MainActivity extends Activity {
     }
 
     private RadioButton themeOption(String label, String value) {
+        return radioOption(label, value, label + " 테마");
+    }
+
+    private RadioButton launchOption(String label, String value) {
+        return radioOption(label, value, "앱 실행 시 " + label);
+    }
+
+    private RadioButton radioOption(String label, String value, String description) {
         RadioButton option = new RadioButton(this);
         option.setId(View.generateViewId());
         option.setText(label);
         option.setTextSize(16);
         option.setTextColor(primaryTextColor);
-        option.setContentDescription(label + " 테마");
+        option.setContentDescription(description);
         option.setMinHeight(dp(48));
         option.setTag(value);
         option.setButtonTintList(new ColorStateList(
